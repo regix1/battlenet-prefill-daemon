@@ -51,14 +51,11 @@ namespace BattleNetPrefill.Web
         private static readonly TimeSpan HeaderTimeout = TimeSpan.FromSeconds(30);
 
         /// <summary>
-        /// How many requests may fail with nothing at all transferred before the rest of the queue is abandoned.
-        /// A per-request timeout does not bound a download against a dead cache, because the cost is the queue
-        /// length divided by the concurrency, times that timeout.  The small and large batches run together at 15
-        /// and 10 at a time, so this is two full waves of 25: one bad wave is a queue whose early requests fail
-        /// and whose later ones succeed, which must not abandon.  Any single success turns the check off for the
-        /// rest of the attempt, so it can only fire on a source giving back nothing whatsoever.
+        /// User-Agent prefix of every chunk request sent to the cache; the product code follows it, so the manager
+        /// can tell products apart (WoW Classic from retail WoW).  It and BATTLENET_PRODUCT_USER_AGENT_PREFIX in the
+        /// manager's rust-processor/src/service_utils.rs are one contract written in two languages.
         /// </summary>
-        private const int FailuresBeforeSourceIsDown = 50;
+        private const string ProductUserAgentPrefix = "lancache-prefill-battlenet/";
 
         /// <summary>
         /// Deadline for one attempt at a single config or index request.  Shorter than <see cref="ResponseBodyTimeout"/>
@@ -210,7 +207,9 @@ namespace BattleNetPrefill.Web
         /// false will be returned
         /// </summary>
         /// <returns>True if all downloads succeeded.  False if downloads failed 3 times.</returns>
-        public async Task<bool> DownloadQueuedRequestsAsync(PrefillSummaryResult prefillSummaryResult, CancellationToken cancellationToken = default)
+#pragma warning disable CA1068 // forceRecache goes last so every existing call keeps passing its token by position.
+        public async Task<bool> DownloadQueuedRequestsAsync(PrefillSummaryResult prefillSummaryResult, CancellationToken cancellationToken = default, bool forceRecache = false)
+#pragma warning restore CA1068
         {
             // Combining requests to improve download performance
             List<Request> coalescedRequests = _queuedRequests.CoalesceRequests(true);
@@ -267,7 +266,7 @@ namespace BattleNetPrefill.Web
                     //TODO can probably cleanup this attempt 3 times logic since there is the polly stuff in place now.
                     // Run the initial download
                     var attemptedCount = coalescedRequests.Count;
-                    failedRequests = await AttemptDownloadAsync(ctx, "Downloading..", coalescedRequests, downloadTimer, cancellationToken: cancellationToken);
+                    failedRequests = await AttemptDownloadAsync(ctx, "Downloading..", coalescedRequests, downloadTimer, forceRecache: forceRecache, cancellationToken: cancellationToken);
                     anyRequestSucceeded |= failedRequests.Count < attemptedCount;
 
                     // Handle any failed requests.  Each attempt moves _currentCdn to the next host, so the limit is
@@ -279,7 +278,7 @@ namespace BattleNetPrefill.Web
                     {
                         _retryCount++;
                         attemptedCount = failedRequests.Count;
-                        failedRequests = await AttemptDownloadAsync(ctx, $"Retrying  {_retryCount}..", failedRequests.ToList(), downloadTimer, cancellationToken: cancellationToken);
+                        failedRequests = await AttemptDownloadAsync(ctx, $"Retrying  {_retryCount}..", failedRequests.ToList(), downloadTimer, forceRecache: forceRecache, cancellationToken: cancellationToken);
                         anyRequestSucceeded |= failedRequests.Count < attemptedCount;
                         await Task.Delay(2000 * _retryCount, cancellationToken);
                     }
@@ -358,10 +357,11 @@ namespace BattleNetPrefill.Web
 
             var failedRequests = new ConcurrentBag<Request>();
 
-            // Counts requests that finished their read loop.  Deliberately not _progressBytesDownloaded, which is
-            // incremented from the request's estimated size for failed requests too so the progress bar keeps
-            // advancing, and so is a count of work attempted rather than of bytes that arrived.
-            var succeededCount = 0;
+            // A per-request timeout does not bound a download against a dead source, because the cost is the queue
+            // length divided by the concurrency, times that timeout.  So the pass gives up once two waves of the run's
+            // limit fail in a row, before or after a success: that is a source that stopped serving, while one failed
+            // wave that recovers is not.  Any success starts the count again.
+            var consecutiveFailures = 0;
             var sourceIsDown = 0;
 
             // Splitting up small/large requests into two batches.  Splitting into two batches with different # of parallel requests will prevent the small
@@ -383,16 +383,20 @@ namespace BattleNetPrefill.Web
 
             async Task DownloadRequestWrapper(Request request, CancellationToken ct)
             {
-                // Nothing has arrived from this host, so drain the rest of the queue without asking it again.
+                // This host stopped serving (two waves of the run's limit failed in a row), so drain the rest of the
+                // queue without asking it again.
                 if (Volatile.Read(ref sourceIsDown) != 0)
                 {
                     failedRequests.Add(request);
                     return;
                 }
 
+                // Two waves of the run's start limit until a permit is held, for a request whose permit wait fails.
+                var failuresBeforeSourceIsDown = _settings.MaxConcurrency * 2;
+                IDisposable? permit = null;
                 try
                 {
-                    using var permit = await _settings.Budget.AcquireAsync(_settings.OperationId, _settings.MaxConcurrency, ct);
+                    permit = await _settings.Budget.AcquireAsync(_settings.OperationId, _settings.MaxConcurrency, ct);
 
                     // The pool is wider than the run's limit, so a worker can wait out both waves for its permit.
                     if (Volatile.Read(ref sourceIsDown) != 0)
@@ -401,8 +405,12 @@ namespace BattleNetPrefill.Web
                         return;
                     }
 
+                    // Two waves of the run's current limit, read while this request's permit keeps the run's queue in
+                    // the budget, so a limit changed mid-run moves the threshold with it.
+                    failuresBeforeSourceIsDown = _settings.Budget.LimitFor(_settings.OperationId) * 2;
+
                     await DownloadRequestAsync(request, ct, forceRecache);
-                    Interlocked.Increment(ref succeededCount);
+                    Volatile.Write(ref consecutiveFailures, 0);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -411,12 +419,16 @@ namespace BattleNetPrefill.Web
                 catch (Exception)
                 {
                     failedRequests.Add(request);
+                    if (Interlocked.Increment(ref consecutiveFailures) >= failuresBeforeSourceIsDown)
+                    {
+                        Volatile.Write(ref sourceIsDown, 1);
+                    }
                 }
-
-                if (Volatile.Read(ref succeededCount) == 0 && Interlocked.Read(ref _progressBytesDownloaded) == 0
-                    && failedRequests.Count >= FailuresBeforeSourceIsDown)
+                finally
                 {
-                    Volatile.Write(ref sourceIsDown, 1);
+                    // Returned after the failure is counted, so the request that takes this permit next sees the
+                    // source judged down instead of being sent.
+                    permit?.Dispose();
                 }
 
                 progressTask.Increment(request.TotalBytes);
@@ -508,6 +520,10 @@ namespace BattleNetPrefill.Web
 
             using var requestMessage = new HttpRequestMessage(HttpMethod.Get, uri);
             requestMessage.Headers.Host = _currentCdn;
+            if (_progressAppId.Length > 0)
+            {
+                requestMessage.Headers.TryAddWithoutValidation("User-Agent", ProductUserAgentPrefix + _progressAppId);
+            }
             if (!request.DownloadWholeFile)
             {
                 requestMessage.Headers.Range = new RangeHeaderValue(request.LowerByteRange, request.UpperByteRange);
@@ -563,6 +579,10 @@ namespace BattleNetPrefill.Web
 
             using var requestMessage = new HttpRequestMessage(HttpMethod.Get, uri);
             requestMessage.Headers.Host = _currentCdn;
+            if (_progressAppId.Length > 0)
+            {
+                requestMessage.Headers.TryAddWithoutValidation("User-Agent", ProductUserAgentPrefix + _progressAppId);
+            }
             if (!request.DownloadWholeFile)
             {
                 requestMessage.Headers.Range = new RangeHeaderValue(request.LowerByteRange, request.UpperByteRange);

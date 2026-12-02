@@ -24,6 +24,10 @@ public sealed class SocketCommandInterface : IAsyncDisposable
     private readonly OwnedOperationCoordinator _prefillOperation;
     private readonly PrefillProtocol _protocol;
     private readonly BattleNetPrefillApi _api;
+    // Estimates and cache checks write request files into the cache folder, so clear-cache deletes it only while
+    // none of them runs, and holds the lock across the delete so one that starts then waits for it to end.
+    private readonly SemaphoreSlim _cacheFolderLock = new(1, 1);
+    private int _cacheFolderUsers;
     private bool _disposed;
 
     public SocketCommandInterface(string socketPath, TimeProvider? clock = null)
@@ -129,6 +133,7 @@ public sealed class SocketCommandInterface : IAsyncDisposable
                 Id = request.Id,
                 Success = false,
                 Error = ex.Message,
+                ErrorCode = ex.Message is "instance-changed" or "ambiguous-operation" ? ex.Message : null,
                 CompletedAt = DateTime.UtcNow
             };
         }
@@ -312,7 +317,9 @@ public sealed class SocketCommandInterface : IAsyncDisposable
 
     private async Task<CommandResponse> HandleGetSelectedAppsStatusAsync(CommandRequest request, CancellationToken cancellationToken)
     {
-        var status = await _api.GetSelectedAppsStatusAsync(ParseCachedApps(request), cancellationToken);
+        var cachedApps = ParseCachedApps(request);
+        var status = await UseCacheFolderAsync(
+            () => _api.GetSelectedAppsStatusAsync(cachedApps, cancellationToken), cancellationToken);
 
         return new CommandResponse
         {
@@ -345,9 +352,11 @@ public sealed class SocketCommandInterface : IAsyncDisposable
         }
         var cachedApps = ParseCachedApps(request) ?? [];
         var maximum = _protocol.MaxConcurrentRequests;
-        if (request.Parameters.TryGetValue("maxConcurrency", out var maximumText)
-            && !int.TryParse(maximumText, out maximum))
-            throw new ArgumentException("Invalid maxConcurrency.");
+        if (request.Parameters.TryGetValue("maxConcurrency", out var maximumText))
+        {
+            try { maximum = PrefillProtocol.ParseRequestLimit(maximumText); }
+            catch (ArgumentException ex) { return new CommandResponse { Id = request.Id, Success = false, Error = ex.Message, ErrorCode = "invalid-concurrency", CompletedAt = DateTime.UtcNow }; }
+        }
         var force = false;
         if (request.Parameters.TryGetValue("force", out var forceText) && !bool.TryParse(forceText, out force))
             throw new ArgumentException("Invalid force.");
@@ -378,17 +387,44 @@ public sealed class SocketCommandInterface : IAsyncDisposable
 
     private CommandResponse HandleClearCache(CommandRequest request)
     {
-        if (_prefillOperation.IsRunning) { throw new InvalidOperationException("run-limit"); }
-        var result = BattleNetPrefillApi.ClearCache();
-
-        return new CommandResponse
+        if (_prefillOperation.IsRunning) return new CommandResponse { Id = request.Id, Success = false, Error = "Active operations must drain before clearing cache.", ErrorCode = "prefill-active" };
+        var locked = _cacheFolderLock.Wait(0);
+        try
         {
-            Id = request.Id,
-            Success = result.Success,
-            Data = result,
-            Message = result.Message,
-            CompletedAt = DateTime.UtcNow
-        };
+            if (!locked || Volatile.Read(ref _cacheFolderUsers) > 0) return new CommandResponse { Id = request.Id, Success = false, Error = "Estimates and cache checks must finish before clearing cache.", ErrorCode = "cache-in-use" };
+            var result = BattleNetPrefillApi.ClearCache();
+
+            return new CommandResponse
+            {
+                Id = request.Id,
+                Success = result.Success,
+                ErrorCode = result.Success ? null : "clear-failed",
+                Data = result,
+                Message = result.Message,
+                CompletedAt = DateTime.UtcNow
+            };
+        }
+        finally
+        {
+            if (locked) _cacheFolderLock.Release();
+        }
+    }
+
+    // Raises the count clear-cache checks for the whole of the work. The lock is taken only to raise it, so work that
+    // starts while a clear deletes the folder waits for the delete to end.
+    private async Task<T> UseCacheFolderAsync<T>(Func<Task<T>> work, CancellationToken cancellationToken)
+    {
+        await _cacheFolderLock.WaitAsync(cancellationToken);
+        Interlocked.Increment(ref _cacheFolderUsers);
+        _cacheFolderLock.Release();
+        try
+        {
+            return await work();
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _cacheFolderUsers);
+        }
     }
 
     private CommandResponse HandleGetCacheInfo(CommandRequest request)
@@ -445,11 +481,13 @@ public sealed class SocketCommandInterface : IAsyncDisposable
             throw new ArgumentException("cachedApps is required for cacheStatusVersion 2.");
         }
 
-        var status = await _api.CheckCacheStatusAsync(
-            cachedApps ?? [],
-            cancellationToken,
-            expiresAtUtc,
-            cacheStatusVersion);
+        var status = await UseCacheFolderAsync(
+            () => _api.CheckCacheStatusAsync(
+                cachedApps ?? [],
+                cancellationToken,
+                expiresAtUtc,
+                cacheStatusVersion),
+            cancellationToken);
 
         return new CommandResponse
         {
@@ -510,6 +548,7 @@ public sealed class SocketCommandInterface : IAsyncDisposable
         _cts.Dispose();
         _api.Dispose();
         await _socketServer.DisposeAsync();
+        _cacheFolderLock.Dispose();
         _disposed = true;
 
         GC.SuppressFinalize(this);

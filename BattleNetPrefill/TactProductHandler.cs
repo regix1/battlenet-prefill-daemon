@@ -133,7 +133,7 @@ namespace BattleNetPrefill
             _ansiConsole.LogMarkupLine("Retrieved product metadata", metadataTimer);
 
             // Actually start the download of any deferred requests
-            var downloadSuccessful = await cdnRequestManager.DownloadQueuedRequestsAsync(_prefillSummaryResult, cancellationToken);
+            var downloadSuccessful = await cdnRequestManager.DownloadQueuedRequestsAsync(_prefillSummaryResult, cancellationToken, forceRecache: _forcePrefill);
 
             // TODO I don't like the way that this has to be written just to get the debug output working.
             if (AppConfig.CompareAgainstRealRequests)

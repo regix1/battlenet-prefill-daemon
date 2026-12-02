@@ -2,7 +2,7 @@
 {
     public static class AppConfig
     {
-        private static readonly Lazy<PrefillProtocol> _protocol = new(() => PrefillProtocol.FromEnvironment(25));
+        private static readonly Lazy<PrefillProtocol> _protocol = new(() => PrefillProtocol.FromEnvironment(128));
         private static readonly Lazy<RequestBudget> _requestBudget = new(() => new RequestBudget(Protocol.MaxConcurrentRequests));
         public static PrefillProtocol Protocol => _protocol.Value;
         internal static RequestBudget RequestBudget => _requestBudget.Value;

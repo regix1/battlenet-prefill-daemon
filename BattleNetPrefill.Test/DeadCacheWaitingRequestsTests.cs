@@ -11,10 +11,13 @@ public sealed class DeadCacheWaitingRequestsTests
 {
     private const int ProcessCeiling = 128;
     private const int QueueLength = 400;
-    // CdnRequestManager.cs judges the cache down after 50 failed requests in one attempt.
-    private const int FailuresThatJudgeTheCacheDown = 50;
+    // CdnRequestManager.cs judges the cache down once two waves of the run's limit fail in a row, and this run's limit is 1.
+    private const int FailuresThatJudgeTheCacheDown = 2;
     // The first attempt and two retries, each against the next CDN host and each judging the cache down again.
     private const int Attempts = 3;
+    // Runs sharing one budget, enough to keep the thread pool busy so that a waiting request takes a permit returned
+    // before the count within a single test run (a lone run almost never loses that race).
+    private const int SharingRuns = 24;
 
     /// <summary>
     /// A run whose request limit (1) is far below the process ceiling (128) meets a cache that refuses every
@@ -24,8 +27,38 @@ public sealed class DeadCacheWaitingRequestsTests
     [Fact]
     public async Task ARunBelowTheCeilingSendsNoWaitingRequestsOnceTheCacheIsJudgedDown()
     {
-        var cache = new RefusingCache();
         using var budget = new RequestBudget(ProcessCeiling);
+        var refused = await CountRequestsSentToARefusingCacheAsync(budget, "dead-cache");
+
+        var judgedDownAfter = Attempts * FailuresThatJudgeTheCacheDown;
+        var sentAfterTheVerdict = refused - judgedDownAfter;
+        Assert.True(sentAfterTheVerdict <= Attempts * 8,
+            $"{sentAfterTheVerdict} requests went out one at a time after the run judged the cache down " +
+            $"({refused} in all over {Attempts} attempts, each attempt's verdict came after {FailuresThatJudgeTheCacheDown})");
+    }
+
+    /// <summary>
+    /// A request gives its permit back only after its failure is counted and the verdict is written, so at a limit
+    /// of 1 the request that takes the permit next is never sent once the cache is judged down: each attempt sends
+    /// exactly the requests that judge it down. Runs that share the process budget keep the thread pool busy, which
+    /// is when a waiting request takes a permit returned before the verdict is written.
+    /// </summary>
+    [Fact]
+    public async Task NoRequestThatTakesThePermitAfterTheVerdictIsSent()
+    {
+        using var budget = new RequestBudget(ProcessCeiling);
+        var sentPerRun = await Task.WhenAll(Enumerable.Range(0, SharingRuns)
+            .Select(run => Task.Run(() => CountRequestsSentToARefusingCacheAsync(budget, "dead-cache-" + run))));
+
+        var judgedDownAfter = Attempts * FailuresThatJudgeTheCacheDown;
+        Assert.True(sentPerRun.All(sent => sent == judgedDownAfter),
+            $"requests sent per run: {string.Join(", ", sentPerRun)}; each run's {Attempts} attempts are judged down " +
+            $"after {FailuresThatJudgeTheCacheDown} failures each, so every run sends {judgedDownAfter}");
+    }
+
+    private static async Task<int> CountRequestsSentToARefusingCacheAsync(RequestBudget budget, string operationId)
+    {
+        var cache = new RefusingCache();
         var cacheDirectory = Path.Combine(Path.GetTempPath(), "battlenet-dead-cache-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(cacheDirectory);
         try
@@ -35,7 +68,7 @@ public sealed class DeadCacheWaitingRequestsTests
                 new PrefillSettings
                 {
                     Budget = budget,
-                    OperationId = "dead-cache",
+                    OperationId = operationId,
                     MaxConcurrency = 1,
                     CacheDirectory = cacheDirectory,
                     NoLocalCache = true,
@@ -49,12 +82,7 @@ public sealed class DeadCacheWaitingRequestsTests
             }
 
             await Assert.ThrowsAsync<TimeoutException>(() => manager.DownloadQueuedRequestsAsync(new PrefillSummaryResult()));
-
-            var judgedDownAfter = Attempts * FailuresThatJudgeTheCacheDown;
-            var sentAfterTheVerdict = cache.Refused - judgedDownAfter;
-            Assert.True(sentAfterTheVerdict <= Attempts * 8,
-                $"{sentAfterTheVerdict} requests went out one at a time after the run judged the cache down " +
-                $"({cache.Refused} in all over {Attempts} attempts, each attempt's verdict came after {FailuresThatJudgeTheCacheDown})");
+            return cache.Refused;
         }
         finally
         {

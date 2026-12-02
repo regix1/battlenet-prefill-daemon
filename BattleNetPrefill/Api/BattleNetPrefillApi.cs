@@ -618,6 +618,9 @@ public sealed class BattleNetPrefillApi : IDisposable
         return (files.Count, files.Sum(e => e.Length));
     }
 
+    // A test replaces the delete to fail it: the folder is a fixed path, and the daemon runs as root.
+    internal static Action<string, bool> DeleteDirectory { get; set; } = Directory.Delete;
+
     public static ClearCacheResult ClearCache()
     {
         var stats = GetCacheStats();
@@ -630,7 +633,7 @@ public sealed class BattleNetPrefillApi : IDisposable
 
         try
         {
-            Directory.Delete(AppConfig.CacheDir, true);
+            DeleteDirectory(AppConfig.CacheDir, true);
             Directory.CreateDirectory(AppConfig.CacheDir);
             var clearedSize = ByteSize.FromBytes(totalBytes);
             return new ClearCacheResult

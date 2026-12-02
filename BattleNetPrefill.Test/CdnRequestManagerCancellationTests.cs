@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using BattleNetPrefill.Api;
 using BattleNetPrefill.Structs;
@@ -67,6 +68,44 @@ public sealed class CdnRequestManagerCancellationTests
         Assert.Equal(0, summary.TotalBytesTransferred.Bytes);
     }
 
+    [Fact]
+    public async Task ChunkAndIndexRequests_SendProductUserAgent()
+    {
+        var handler = new RecordingHandler();
+        using var httpClient = new HttpClient(handler);
+        var previousNoLocalCache = AppConfig.NoLocalCache;
+        AppConfig.NoLocalCache = true;
+
+        try
+        {
+            // Settings are captured when the manager is built, so local caching is turned off first.
+            using var manager = new CdnRequestManager(
+                new ApiConsoleAdapter(NullProgress.Instance),
+                httpClient,
+                "127.0.0.1",
+                "tpr/test",
+                NullProgress.Instance,
+                "wow_classic",
+                "World of Warcraft Classic");
+
+            await manager.GetRequestAsBytesAsync(RootFolder.data, new MD5Hash(1, 2));
+            manager.QueueRequest(
+                RootFolder.data,
+                new MD5Hash(3, 4),
+                startBytes: 0,
+                endBytes: 4095);
+            Assert.True(await manager.DownloadQueuedRequestsAsync(new PrefillSummaryResult()));
+
+            Assert.Equal(
+                new[] { "lancache-prefill-battlenet/wow_classic", "lancache-prefill-battlenet/wow_classic" },
+                handler.UserAgents);
+        }
+        finally
+        {
+            AppConfig.NoLocalCache = previousNoLocalCache;
+        }
+    }
+
     private static CdnRequestManager CreateManager(HttpClient httpClient)
         => new(
             new ApiConsoleAdapter(NullProgress.Instance),
@@ -112,6 +151,22 @@ public sealed class CdnRequestManagerCancellationTests
             {
                 Content = new StreamContent(responseStream)
             });
+    }
+
+    private sealed class RecordingHandler : HttpMessageHandler
+    {
+        public ConcurrentQueue<string> UserAgents { get; } = new();
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            UserAgents.Enqueue(request.Headers.UserAgent.ToString());
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(new byte[4096])
+            });
+        }
     }
 
     private sealed class BlockingReadStream : Stream

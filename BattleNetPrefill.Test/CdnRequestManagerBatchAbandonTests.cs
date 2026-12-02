@@ -9,6 +9,10 @@ namespace BattleNetPrefill.Test;
 
 public sealed class CdnRequestManagerBatchAbandonTests
 {
+    private const int ProcessCeiling = 128;
+    private const int RunLimit = 12;
+    private const int FailuresBeforeSourceIsDown = RunLimit * 2;
+
     /// <summary>
     /// A queue far longer than the abandon threshold, against a cache that answers nothing.  Without the check
     /// every request in the queue is attempted, so the cost grows with the queue rather than staying flat.
@@ -16,9 +20,9 @@ public sealed class CdnRequestManagerBatchAbandonTests
     [Fact]
     public async Task DownloadQueuedRequests_SourceReturningNothing_AbandonsQueueWithoutAttemptingEveryRequest()
     {
-        var handler = new FailingHandler();
-        using var httpClient = new HttpClient(handler);
-        using var manager = CreateManager(httpClient);
+        var handler = new SwitchingStatusHandler(0, HttpStatusCode.ServiceUnavailable, HttpStatusCode.ServiceUnavailable);
+        using var budget = new RequestBudget(ProcessCeiling);
+        using var manager = CreateManager(handler, budget);
 
         QueueRequests(manager, 400);
 
@@ -28,9 +32,10 @@ public sealed class CdnRequestManagerBatchAbandonTests
         Assert.Contains("not one byte arrived", failure.Message);
         Assert.Contains("127.0.0.1", failure.Message);
 
-        // Three attempts walk three CDN hosts, and each abandons after its own two waves, so the work done is a
-        // small multiple of the threshold rather than the whole 400 request queue three times over.
-        Assert.InRange(handler.RequestCount, 1, 400);
+        // Three attempts walk three CDN hosts.  Each sends at least its two waves before it gives up, and at most one
+        // more wave in flight plus the failures that race the verdict, so a threshold that ignores the run's limit
+        // (a fixed 50 sends at least 150) fails the bound.
+        Assert.InRange(handler.RequestCount, 3 * FailuresBeforeSourceIsDown, 3 * (FailuresBeforeSourceIsDown + 2 * RunLimit));
     }
 
     /// <summary>
@@ -41,15 +46,36 @@ public sealed class CdnRequestManagerBatchAbandonTests
     [Fact]
     public async Task DownloadQueuedRequests_SourceRecoveringAfterFirstWave_StillCompletes()
     {
-        var handler = new FailsFirstRequestsHandler(failFirst: 20);
-        using var httpClient = new HttpClient(handler);
-        using var manager = CreateManager(httpClient);
+        var handler = new SwitchingStatusHandler(20, HttpStatusCode.ServiceUnavailable, HttpStatusCode.OK);
+        using var budget = new RequestBudget(ProcessCeiling);
+        using var manager = CreateManager(handler, budget);
 
         QueueRequests(manager, 200);
 
         var succeeded = await manager.DownloadQueuedRequestsAsync(new PrefillSummaryResult());
 
         Assert.True(succeeded);
+    }
+
+    /// <summary>
+    /// A source that serves the first 60 requests and then fails every request.  Each pass must give up after
+    /// its failures in a row instead of sending the whole rest of the queue again.
+    /// </summary>
+    [Fact]
+    public async Task DownloadQueuedRequests_SourceStoppingPartway_GivesUpEachPassWithoutResendingQueue()
+    {
+        const int Served = 60;
+        var handler = new SwitchingStatusHandler(Served, HttpStatusCode.OK, HttpStatusCode.ServiceUnavailable);
+        using var budget = new RequestBudget(ProcessCeiling);
+        using var manager = CreateManager(handler, budget);
+
+        QueueRequests(manager, 400);
+
+        var succeeded = await manager.DownloadQueuedRequestsAsync(new PrefillSummaryResult());
+
+        Assert.False(succeeded);
+        // The requests served, plus the same range per pass as the test above.
+        Assert.InRange(handler.RequestCount, Served + 3 * FailuresBeforeSourceIsDown, Served + 3 * (FailuresBeforeSourceIsDown + 2 * RunLimit));
     }
 
     private static void QueueRequests(CdnRequestManager manager, int count)
@@ -64,17 +90,22 @@ public sealed class CdnRequestManagerBatchAbandonTests
         }
     }
 
-    private static CdnRequestManager CreateManager(HttpClient httpClient)
+    private static CdnRequestManager CreateManager(SwitchingStatusHandler handler, RequestBudget budget)
         => new(
             new ApiConsoleAdapter(NullProgress.Instance),
-            httpClient,
-            "127.0.0.1",
-            "tpr/test",
+            new PrefillSettings
+            {
+                Budget = budget,
+                OperationId = "abandon",
+                MaxConcurrency = RunLimit,
+                LancacheAddress = "127.0.0.1",
+                CreateClient = () => new HttpClient(handler)
+            },
             NullProgress.Instance,
             "test",
             "Test Product");
 
-    private sealed class FailingHandler : HttpMessageHandler
+    private sealed class SwitchingStatusHandler(int switchAfter, HttpStatusCode first, HttpStatusCode later) : HttpMessageHandler
     {
         private int _requestCount;
 
@@ -84,34 +115,11 @@ public sealed class CdnRequestManagerBatchAbandonTests
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
-            Interlocked.Increment(ref _requestCount);
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
-            {
-                Content = new ByteArrayContent(Array.Empty<byte>())
-            });
-        }
-    }
-
-    private sealed class FailsFirstRequestsHandler(int failFirst) : HttpMessageHandler
-    {
-        private int _requestCount;
-
-        protected override Task<HttpResponseMessage> SendAsync(
-            HttpRequestMessage request,
-            CancellationToken cancellationToken)
-        {
             var index = Interlocked.Increment(ref _requestCount);
-            if (index <= failFirst)
+            var status = index <= switchAfter ? first : later;
+            return Task.FromResult(new HttpResponseMessage(status)
             {
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable)
-                {
-                    Content = new ByteArrayContent(Array.Empty<byte>())
-                });
-            }
-
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new ByteArrayContent(new byte[4096])
+                Content = new ByteArrayContent(status == HttpStatusCode.OK ? new byte[4096] : Array.Empty<byte>())
             });
         }
     }
