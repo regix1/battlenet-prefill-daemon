@@ -81,7 +81,7 @@ public sealed class PrefillRunTests
             await Task.WhenAll(cancel, owner.WaitAsync()).WaitAsync(TimeSpan.FromSeconds(10));
             var item = Assert.Single(run.Progress.GetPage(0, 100).Items);
             Assert.Equal(cancelFirst ? 0 : 1, writes);
-            Assert.Equal(cancelFirst ? "canceled" : "success", item.Result);
+            Assert.Equal(cancelFirst ? "canceled" : "completed", item.Result);
             Assert.Equal(cancelFirst ? null : "fixture-version", item.CacheRevision);
             Assert.Equal(cancelFirst ? "previous-version" : "fixture-version", await File.ReadAllTextAsync(path));
             Assert.Equal(8, item.BytesTransferred);
@@ -116,7 +116,7 @@ public sealed class PrefillRunTests
         var items = second.Progress.GetPage(0, 100).Items;
         Assert.Equal("skipped", items[0].Result);
         Assert.Equal("skippedOverlap", items[0].Reason);
-        Assert.Equal("success", items[1].Result);
+        Assert.Equal("completed", items[1].Result);
         Assert.Equal(1, second.Progress.Snapshot.SkippedApps);
         Assert.Equal(1, second.Progress.Snapshot.CompletedApps);
         Assert.False(File.Exists(Path.Combine(fixture.Directory, "prefilledVersion-d3.txt")));
@@ -180,7 +180,7 @@ public sealed class PrefillRunTests
                 MaxConcurrency = 1
             }), NullProgress.Instance);
         await first.ExecuteAsync(api, CancellationToken.None);
-        Assert.Equal("success", Assert.Single(first.Progress.GetPage(0, 10).Items).Result);
+        Assert.Equal("completed", Assert.Single(first.Progress.GetPage(0, 10).Items).Result);
         var requestsAfterDownload = fixture.ContentRequests;
         Assert.True(requestsAfterDownload > 0);
 

@@ -29,7 +29,7 @@ internal sealed class PrefillRun : IPrefillProgress
             var item = _items[app.AppId] with
             {
                 State = "completed",
-                Result = "success",
+                Result = "completed",
                 CacheRevision = app.CacheRevision
             };
             if (!Progress.TryCommitItem(item, () =>
@@ -118,7 +118,7 @@ internal sealed class PrefillRun : IPrefillProgress
         {
             var outcome = result switch
             {
-                AppDownloadResult.Success => "success",
+                AppDownloadResult.Success => "completed",
                 AppDownloadResult.AlreadyUpToDate => "already_cached",
                 AppDownloadResult.Failed => "failed",
                 AppDownloadResult.Skipped => "skipped",
@@ -126,7 +126,7 @@ internal sealed class PrefillRun : IPrefillProgress
             };
             var item = _items[app.AppId] with
             {
-                State = outcome == "success" ? "completed" : outcome,
+                State = outcome,
                 Result = outcome,
                 Reason = result == AppDownloadResult.Skipped ? "skippedOverlap" : null,
                 CacheRevision = app.CacheRevision

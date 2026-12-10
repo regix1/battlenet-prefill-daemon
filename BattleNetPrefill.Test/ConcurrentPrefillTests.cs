@@ -60,7 +60,9 @@ public sealed class ConcurrentPrefillTests
         await using var client = await SocketAdapterTests.FramedClient.ConnectAsync(commands.BoundTcpPort);
         var id = Guid.NewGuid().ToString("D");
         await client.SendAsync(fixture.Start(id, "d3"));
-        Assert.True((await ReadResponseAsync(client, id)).GetProperty("success").GetBoolean());
+        var startReply = await ReadResponseAsync(client, id);
+        Assert.True(startReply.GetProperty("success").GetBoolean());
+        Assert.Equal("running", startReply.GetProperty("data").GetProperty("state").GetString());
         await fixture.Body("d3").Entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
         await client.SendAsync(ChangeConcurrency(fixture.Control("change", "change-concurrency", id), "2"));
@@ -105,7 +107,70 @@ public sealed class ConcurrentPrefillTests
 
         Assert.Single(log.Lines, line => line.Contains("Could not send the start request", StringComparison.Ordinal));
         Assert.Equal("completed", run.Progress.Snapshot.State);
-        Assert.Equal("success", Assert.Single(run.Progress.GetPage(0, 10).Items).Result);
+        Assert.Equal("completed", Assert.Single(run.Progress.GetPage(0, 10).Items).Result);
+    }
+
+    [Fact]
+    public async Task PrefillStartFinishedItemAndFailureBroadcastUseFixedStatusWords()
+    {
+        using var fixture = new TactFixture();
+        fixture.Body("d3").Release.TrySetResult();
+        await using var commands = new SocketCommandInterface(0, fixture.Protocol, fixture.Settings);
+        await commands.StartAsync();
+        await using var client = await SocketAdapterTests.FramedClient.ConnectAsync(commands.BoundTcpPort);
+
+        var id = Guid.NewGuid().ToString("D");
+        await client.SendAsync(fixture.Start(id, "d3"));
+        var startReply = await ReadResponseAsync(client, id);
+        Assert.True(startReply.GetProperty("success").GetBoolean());
+        Assert.Equal("running", startReply.GetProperty("data").GetProperty("state").GetString());
+
+        using var terminalDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (true)
+        {
+            terminalDeadline.Token.ThrowIfCancellationRequested();
+            await client.SendAsync(new CommandRequest { Id = "status", Type = "status" });
+            var status = (await ReadResponseAsync(client, "status")).GetProperty("data");
+            if (status.GetProperty("recentOperations").EnumerateArray()
+                .Any(operation => operation.GetProperty("operationId").GetString() == id))
+            {
+                break;
+            }
+            await Task.Yield();
+        }
+
+        await client.SendAsync(fixture.Control("page", "get-operation", id));
+        var page = (await ReadResponseAsync(client, "page")).GetProperty("data");
+        var pageItem = Assert.Single(page.GetProperty("items").EnumerateArray());
+        Assert.Equal("completed", pageItem.GetProperty("state").GetString());
+        Assert.Equal("completed", pageItem.GetProperty("result").GetString());
+        await commands.StopAsync();
+
+        var run = new PrefillRun(Guid.NewGuid().ToString("D"), fixture.Protocol,
+            fixture.Protocol.Capture(new RunOptions { AppIds = ["d3"], MaxConcurrency = 1 }), NullProgress.Instance);
+        var app = new AppDownloadInfo { AppId = "d3", Name = "Diablo III", TotalBytes = 8, CacheRevision = "fixture-version" };
+        run.OnAppStarted(app);
+        run.OnAppCompleted(app, AppDownloadResult.Success);
+        var completedItem = Assert.Single(run.Progress.GetPage(0, 10).Items);
+        Assert.Equal("completed", completedItem.State);
+        Assert.Equal("completed", completedItem.Result);
+
+        await using var server = new SocketServer(0, NullProgress.Instance);
+        server.OnCommand = (request, _) => Task.FromResult(new CommandResponse { Id = request.Id, Success = true });
+        await server.StartAsync();
+        await using var progressClient = await SocketAdapterTests.FramedClient.ConnectAsync(server.BoundTcpPort);
+        await progressClient.SendAsync(new CommandRequest { Id = "ready", Type = "status" });
+        await ReadResponseAsync(progressClient, "ready");
+        var progress = new SocketCommandInterface.SocketProgress(_ => { }, DaemonLogLevel.Info)
+        {
+            SocketServer = server
+        };
+        progress.OnError("failure");
+        using var progressDeadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var progressEvent = await progressClient.ReadAsync(progressDeadline.Token);
+        Assert.Equal("progress", progressEvent.GetProperty("type").GetString());
+        Assert.Equal("failed", progressEvent.GetProperty("data").GetProperty("state").GetString());
+        await server.StopAsync();
     }
 
     private static CommandRequest ChangeConcurrency(CommandRequest request, string maxConcurrency)
@@ -214,7 +279,7 @@ public sealed class ConcurrentPrefillTests
 
         await client.SendAsync(fixture.Control("page", "get-operation", ids[1]));
         var page = (await ReadResponseAsync(client, "page")).GetProperty("data");
-        Assert.Equal("success", page.GetProperty("items")[0].GetProperty("result").GetString());
+        Assert.Equal("completed", page.GetProperty("items")[0].GetProperty("result").GetString());
         Assert.Equal(1, page.GetProperty("totalItems").GetInt32());
         var before = fixture.ContentRequests;
         await client.SendAsync(fixture.Start(ids[1], products[1]));
