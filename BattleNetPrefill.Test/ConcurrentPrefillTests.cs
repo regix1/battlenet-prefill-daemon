@@ -320,6 +320,7 @@ public sealed class ConcurrentPrefillTests
                 OperationId = Guid.NewGuid().ToString("D"),
                 MaxConcurrency = 1,
                 CacheDirectory = Directory,
+                ConfigDirectory = Directory,
                 NoLocalCache = false,
                 LancacheAddress = "127.0.0.1",
                 CreateClient = () => new HttpClient(new TactHttp(this))

@@ -32,12 +32,12 @@
         /// Downloaded archive indexes, as well as other metadata, are saved into this directory to speedup future prefill runs.
         /// All data in here should be able to be deleted safely.
         /// </summary>
-        public static readonly string CacheDir = TempDirUtils.GetTempDirBaseDirectories("BattlenetPrefill", tempDirVersion: "");
+        public static readonly string CacheDir = TempDirUtils.GetTempDirBaseDirectories("BattlenetPrefill", tempDirVersion: "v1");
 
         /// <summary>
         /// Contains user configuration.  Should not be deleted, doing so will reset the app back to defaults.
         /// </summary>
-        private static readonly string ConfigDir = Path.Combine(AppContext.BaseDirectory, "Config");
+        internal static readonly string ConfigDir = Path.Combine(AppContext.BaseDirectory, "Config");
 
         public static readonly string UserSelectedAppsPath = Path.Combine(ConfigDir, "selectedAppsToPrefill.json");
 

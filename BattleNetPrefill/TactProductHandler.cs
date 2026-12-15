@@ -149,7 +149,7 @@ namespace BattleNetPrefill
             {
                 if (_settings.BeforeCommit != null) { await _settings.BeforeCommit(cancellationToken); }
                 cancellationToken.ThrowIfCancellationRequested();
-                var versionFilePath = $"{_settings.CacheDirectory}/prefilledVersion-{product.ProductCode}.txt";
+                string versionFilePath = $"{_settings.ConfigDirectory}/prefilledVersion-{product.ProductCode}.txt";
                 await CdnRequestManager.CommitAsync(versionFilePath, Encoding.UTF8.GetBytes(targetVersion.Value.versionsName),
                     (temporary, target) =>
                     {
@@ -194,7 +194,7 @@ namespace BattleNetPrefill
                     : null;
             }
             // Checking to see if a file has been previously prefilled
-            var versionFilePath = $"{_settings.CacheDirectory}/prefilledVersion-{product.ProductCode}.txt";
+            string versionFilePath = $"{_settings.ConfigDirectory}/prefilledVersion-{product.ProductCode}.txt";
             if (!File.Exists(versionFilePath))
             {
                 return null;
@@ -213,23 +213,48 @@ namespace BattleNetPrefill
             List<string> selectedAppIds = tuiAppModels.Where(e => e.IsSelected)
                                                     .Select(e => e.AppId)
                                                     .ToList();
-            File.WriteAllText(AppConfig.UserSelectedAppsPath, JsonSerializer.Serialize(selectedAppIds, SerializationContext.Default.ListString));
+            string json = JsonSerializer.Serialize(selectedAppIds, SerializationContext.Default.ListString);
+            lock (SelectedAppsLock)
+            {
+                // A reader sees the old file or the new one whole, never a half-written one.
+                string tempPath = AppConfig.UserSelectedAppsPath + ".tmp";
+                try
+                {
+                    File.WriteAllText(tempPath, json);
+                    File.Move(tempPath, AppConfig.UserSelectedAppsPath, overwrite: true);
+                }
+                catch
+                {
+                    // A failed save leaves no partial copy in the config folder.
+                    if (File.Exists(tempPath)) File.Delete(tempPath);
+                    throw;
+                }
+            }
 
             _ansiConsole.LogMarkupLine($"Selected {Magenta(selectedAppIds.Count)} apps to prefill!");
         }
 
         public static List<TactProduct> LoadPreviouslySelectedApps()
         {
-            if (!File.Exists(AppConfig.UserSelectedAppsPath))
+            string json;
+            lock (SelectedAppsLock)
             {
-                return new List<TactProduct>();
+                if (!File.Exists(AppConfig.UserSelectedAppsPath))
+                {
+                    return new List<TactProduct>();
+                }
+
+                json = File.ReadAllText(AppConfig.UserSelectedAppsPath);
             }
 
-            return (JsonSerializer.Deserialize(File.ReadAllText(AppConfig.UserSelectedAppsPath), SerializationContext.Default.ListString)
+            return (JsonSerializer.Deserialize(json, SerializationContext.Default.ListString)
                     ?? throw new InvalidDataException("Selected products must be a JSON array."))
                                  .Select(e => TactProduct.Parse(e))
                                  .ToList();
         }
+
+        // The socket server handles clients concurrently, so saves and reads of the selection file take turns.
+        private static readonly object SelectedAppsLock = new object();
 
         #endregion
     }

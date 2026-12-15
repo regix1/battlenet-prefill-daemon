@@ -597,7 +597,7 @@ public sealed class BattleNetPrefillApi : IDisposable
     }
 
     private string PrefillMarkerPath(string productCode)
-        => Path.Combine(_settings.CacheDirectory, $"prefilledVersion-{productCode}.txt");
+        => Path.Combine(_settings.ConfigDirectory, $"prefilledVersion-{productCode}.txt");
 
     private bool HasPrefillMarker(string productCode)
         => File.Exists(PrefillMarkerPath(productCode));
@@ -614,7 +614,10 @@ public sealed class BattleNetPrefillApi : IDisposable
         if (!cacheDir.Exists)
             return null;
 
-        var files = cacheDir.EnumerateFiles("*.*", SearchOption.AllDirectories).ToList();
+        // The daemon's own log lives in this folder but is not cache.
+        List<FileInfo> files = cacheDir.EnumerateFiles("*.*", SearchOption.AllDirectories)
+            .Where(file => file.FullName != FileLogger.LogFilePath)
+            .ToList();
         return (files.Count, files.Sum(e => e.Length));
     }
 
@@ -633,7 +636,15 @@ public sealed class BattleNetPrefillApi : IDisposable
 
         try
         {
-            DeleteDirectory(AppConfig.CacheDir, true);
+            try
+            {
+                DeleteDirectory(AppConfig.CacheDir, true);
+            }
+            // The log goes with the cache. A line logged during the delete writes the log back, and then only the folder
+            // itself cannot be removed; every cache file is already gone.
+            catch (IOException) when (Directory.EnumerateFileSystemEntries(AppConfig.CacheDir).All(entry => entry == FileLogger.LogFilePath))
+            {
+            }
             Directory.CreateDirectory(AppConfig.CacheDir);
             var clearedSize = ByteSize.FromBytes(totalBytes);
             return new ClearCacheResult

@@ -221,6 +221,7 @@ internal sealed record PrefillSettings
     public bool SkipDownloads { get; init; }
     public bool NoLocalCache { get; init; }
     public string CacheDirectory { get; init; } = AppConfig.CacheDir;
+    public string ConfigDirectory { get; init; } = AppConfig.ConfigDir;
     public Func<HttpClient>? CreateClient { get; init; }
     public string? LancacheAddress { get; init; }
     public Action<string, string>? CommitFile { get; init; }

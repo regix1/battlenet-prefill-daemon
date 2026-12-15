@@ -9,7 +9,6 @@
 
 
         public MD5Hash[] patchArchives;
-        public int[] patchArchivesIndexSize;
 
         /// <summary>
         /// CDN Key for the "file" index.  Can be requested and parsed.

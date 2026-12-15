@@ -10,6 +10,7 @@ namespace BattleNetPrefill
         {
             try
             {
+                FileLogger.LogFilePath = Path.Combine(AppConfig.CacheDir, "app.log");
                 ParseHiddenFlags();
 
                 AnsiConsole.WriteLine($"BattleNetPrefill daemon v{ThisAssembly.Info.InformationalVersion}");
@@ -61,7 +62,8 @@ namespace BattleNetPrefill
             catch (Exception e)
             {
                 AnsiConsole.WriteLine($"Fatal error: {e.Message}");
-                if (AppConfig.VerboseLogs)
+                // Not AppConfig: when its static constructor is what failed, reading it here throws again.
+                if (AnsiConsoleExtensions.WriteVerboseLogs)
                 {
                     AnsiConsole.WriteLine(e.StackTrace ?? string.Empty);
                 }

@@ -53,15 +53,13 @@
                     case "patch-file-index-size":
                         cdnConfig.patchFileIndexSize = Int32.Parse(cols[1]);
                         break;
-                    case "patch-archives-index-size":
-                        cdnConfig.patchArchivesIndexSize = cols[1].Split(' ').Select(e => Int32.Parse(e)).ToArray();
-                        break;
                     // We don't use these fields anywhere, so we'll skip over them
                     case "archive-group":
                     case "archives-index-size":
                     case "builds":
                     case "file-index-size":
                     case "patch-archive-group":
+                    case "patch-archives-index-size":
                         break;
                     default:
                         AnsiConsole.Console.LogMarkupError($"!!!!!!!! Unknown CdnConfig variable '{cols[0]}'");

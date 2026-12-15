@@ -50,10 +50,10 @@
             // Unused by Hearthstone
             if (cdnConfig.patchArchives != null && targetProduct != TactProduct.Hearthstone && targetProduct != TactProduct.BlizzardArcadeCollection)
             {
-                for (var i = 0; i < cdnConfig.patchArchives.Length; i++)
+                // patch-archives-index-size is not listed in patch-archives order, so it cannot give each index's length.
+                foreach (MD5Hash patchIndex in cdnConfig.patchArchives)
                 {
-                    var patchIndex = cdnConfig.patchArchives[i];
-                    _cdnRequestManager.QueueRequest(RootFolder.patch, patchIndex, 0, cdnConfig.patchArchivesIndexSize[i] - 1, isIndex: true);
+                    _cdnRequestManager.QueueRequest(RootFolder.patch, patchIndex, isIndex: true);
                 }
             }
         }
