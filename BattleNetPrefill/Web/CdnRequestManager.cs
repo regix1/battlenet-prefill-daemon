@@ -558,7 +558,7 @@ namespace BattleNetPrefill.Web
             }
 
             // Cache to disk
-            await CommitAsync(outputFilePath, byteArray, _settings.CommitFile, cancellationToken);
+            await WriteCacheFileAsync(outputFilePath, byteArray, cancellationToken);
 
             return await Task.FromResult(byteArray);
         }
@@ -673,8 +673,21 @@ namespace BattleNetPrefill.Web
             }
 
             // Writes results to disk, to be used as cache later
-            await CommitAsync(cacheFile, Encoding.UTF8.GetBytes(content), _settings.CommitFile, cancellationToken);
+            await WriteCacheFileAsync(cacheFile, Encoding.UTF8.GetBytes(content), cancellationToken);
             return content;
+        }
+
+        private async Task WriteCacheFileAsync(string path, byte[] bytes, CancellationToken cancellationToken)
+        {
+            try
+            {
+                await CommitAsync(path, bytes, _settings.CommitFile, cancellationToken);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // The data is in memory, so a cache file that cannot be written must not end the work.
+                FileLogger.LogException($"Could not write the cache file {path}", ex);
+            }
         }
 
         internal static async Task CommitAsync(string path, byte[] bytes, Action<string, string>? commit,

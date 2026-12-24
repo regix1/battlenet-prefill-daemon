@@ -388,7 +388,7 @@ public sealed class BattleNetPrefillApi : IDisposable
             }
             var isUpToDate = CachedAppInput.IsUpToDateForStatus(
                 cachedApps, appId, currentVersion ?? string.Empty, HasPrefillMarker(appId));
-            long downloadSize = 0;
+            long? downloadSize = null;
 
             // Only run the (network-touching) size pass for products that still need downloading.
             if (product != null && !isUpToDate)
@@ -396,13 +396,16 @@ public sealed class BattleNetPrefillApi : IDisposable
                 downloadSize = await GetCachedDownloadSizeAsync(product, cancellationToken);
             }
 
-            totalDownloadSize += downloadSize;
+            bool sizeFailed = downloadSize == null && !isUpToDate;
+            totalDownloadSize += downloadSize ?? 0;
             apps.Add(new AppStatus
             {
                 AppId = appId,
                 Name = product?.DisplayName ?? appId,
-                DownloadSize = downloadSize,
-                IsUpToDate = isUpToDate
+                DownloadSize = downloadSize ?? 0,
+                IsUpToDate = isUpToDate,
+                UnavailableReason = sizeFailed ? "Failed to calculate size" : null,
+                UnavailableReasonCode = sizeFailed ? "size-failed" : null
             });
         }
 
@@ -413,8 +416,8 @@ public sealed class BattleNetPrefillApi : IDisposable
         };
     }
 
-    // Size-only handlers capture their own options and cannot disable another run.
-    private async Task<long> GetCachedDownloadSizeAsync(TactProduct product, CancellationToken cancellationToken)
+    // Size-only handlers capture their own options and cannot disable another run. Null means the size could not be read.
+    private async Task<long?> GetCachedDownloadSizeAsync(TactProduct product, CancellationToken cancellationToken)
     {
         var cacheKey = BuildSizeCacheKey(product.ProductCode);
         if (_downloadSizeCache.TryGetValue(cacheKey, out var cachedSize))
@@ -459,7 +462,7 @@ public sealed class BattleNetPrefillApi : IDisposable
                 var inner = ex.InnerException != null ? $" | Inner: {ex.InnerException.Message}" : string.Empty;
                 _progress.OnLog(LogLevel.Warning,
                     $"Failed to get size for {product.DisplayName} [{lancacheInfo}]: {ex.Message}{inner}");
-                return 0;
+                return null;
             }
         }
         finally

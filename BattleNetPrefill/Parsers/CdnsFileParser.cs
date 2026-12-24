@@ -50,7 +50,7 @@
                         case "Servers":
                             break;
                         default:
-                            AnsiConsole.Console.LogMarkupError($"!!!!!!!! Unknown CdnEntry variable '{cols[0]}'");
+                            AnsiConsole.Console.LogMarkupError($"!!!!!!!! Unknown CdnEntry variable '{cols[0].EscapeMarkup()}'");
                             break;
                     }
                 }

@@ -70,6 +70,50 @@ public sealed class PatchArchiveIndexTests
         }
     }
 
+    // Each file is read by its own parser, and each must pass over a key it does not know.
+    [Theory]
+    [InlineData("cdn-config")]
+    [InlineData("build-config")]
+    [InlineData("cdns")]
+    public async Task AnUnknownKeyWithASquareBracketIsPassedOver(string file)
+    {
+        bool previousNoLocalCache = AppConfig.NoLocalCache;
+        AppConfig.NoLocalCache = true;
+        try
+        {
+            using var httpClient = new HttpClient(new BracketedKeyCdn());
+            using var manager = new CdnRequestManager(new ApiConsoleAdapter(NullProgress.Instance), httpClient, "127.0.0.1", "tpr/pro");
+            VersionsEntry version = new() { cdnConfig = ConfigHash.ToMD5(), buildConfig = ConfigHash.ToMD5() };
+            string read = file switch
+            {
+                "cdn-config" => $"{(await new ConfigFileHandler(manager).GetCdnConfigAsync(version)).archives.Length} archive",
+                "build-config" => (await BuildConfigParser.GetBuildConfigAsync(version, manager)).buildName,
+                _ => (await CdnsFileParser.ParseCdnsFileAsync(manager, TactProduct.Overwatch)).Single().path
+            };
+
+            Assert.Equal(file switch { "cdn-config" => "1 archive", "build-config" => "Test build", _ => "tpr/test" }, read);
+        }
+        finally
+        {
+            AppConfig.NoLocalCache = previousNoLocalCache;
+        }
+    }
+
+    // Answers every request with a file that holds one unknown key with a bracket and the keys its parser needs.
+    private sealed class BracketedKeyCdn : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            string content = request.RequestUri!.AbsolutePath.EndsWith("/cdns", StringComparison.Ordinal)
+                ? "new[key!STRING:0|Name!STRING:0|Path!STRING:0|Hosts!STRING:0\n1|us|tpr/test|cdn.example.test\n"
+                : "# Build Configuration\nnew[key = 1\nbuild-name = Test build\n" +
+                  $"archives = {ShortIndex}\n" +
+                  $"size = {ShortIndex} {LongIndex}\nsize-size = 10 10\n" +
+                  $"encoding = {ShortIndex} {LongIndex}\nencoding-size = 10 10\n";
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(content, Encoding.UTF8) });
+        }
+    }
+
     /// <summary>
     /// Serves the CDN config and two patch indexes of 100 and 300 bytes. A ranged request that runs past the end of
     /// an index gets the bytes that exist, as a cache does.

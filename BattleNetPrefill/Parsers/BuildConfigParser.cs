@@ -154,7 +154,7 @@
                         // We don't use these fields anywhere, so we're purposefully doing nothing with these.
                         break;
                     default:
-                        AnsiConsole.Console.LogMarkupVerbose($"Unknown buildconfig variable '{LightYellow(cols[0])}'");
+                        AnsiConsole.Console.LogMarkupVerbose($"Unknown buildconfig variable '{LightYellow(cols[0].EscapeMarkup())}'");
                         buildConfig.UnknownKeyPairs.Add(cols[0], cols[1]);
                         break;
                 }

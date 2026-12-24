@@ -62,7 +62,7 @@
                     case "patch-archives-index-size":
                         break;
                     default:
-                        AnsiConsole.Console.LogMarkupError($"!!!!!!!! Unknown CdnConfig variable '{cols[0]}'");
+                        AnsiConsole.Console.LogMarkupError($"!!!!!!!! Unknown CdnConfig variable '{cols[0].EscapeMarkup()}'");
                         break;
                 }
             }

@@ -85,7 +85,7 @@ public sealed class CacheCommitTests
         Assert.Equal("second", await File.ReadAllTextAsync(b));
     }
 
-    private sealed class Reply(Func<CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
+    internal sealed class Reply(Func<CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             => send(cancellationToken);

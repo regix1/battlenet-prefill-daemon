@@ -365,7 +365,7 @@ public sealed class ConcurrentPrefillTests
             System.IO.Directory.Delete(Directory, recursive: true);
         }
 
-        private sealed class TactHttp(TactFixture fixture) : HttpMessageHandler
+        internal sealed class TactHttp(TactFixture fixture) : HttpMessageHandler
         {
             protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             {
