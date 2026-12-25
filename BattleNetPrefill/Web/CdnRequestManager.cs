@@ -470,15 +470,11 @@ namespace BattleNetPrefill.Web
         /// Requests data from Blizzard's CDN, and returns the raw response.  Will retry automatically.
         /// </summary>
         /// <param name="isIndex">If true, will attempt to download a .index file for the specified hash</param>
-        /// <param name="writeToDevNull">If true, the response data will be ignored, and dumped to a null stream.
-        ///                              This can be used with "non-required" requests, to speed up processing since we only care about reading the data once to prefill.
-        /// </param>
         /// <returns></returns>
         public async Task<byte[]> GetRequestAsBytesAsync(
             RootFolder rootPath,
             MD5Hash hash,
             bool isIndex = false,
-            bool writeToDevNull = false,
             long? startBytes = null,
             long? endBytes = null,
             CancellationToken cancellationToken = default)
