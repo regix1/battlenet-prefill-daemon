@@ -545,6 +545,10 @@ namespace BattleNetPrefill.Web
                 await using var memoryStream = new MemoryStream();
                 await responseStream.CopyToAsync(memoryStream, requestCancellation.Token);
                 byteArray = memoryStream.ToArray();
+                if (byteArray.Length == 0)
+                {
+                    throw new HttpRequestException($"The response for {uri} was empty.");
+                }
             }
             catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
             {
@@ -614,6 +618,11 @@ namespace BattleNetPrefill.Web
                 if (!request.DownloadWholeFile && received != request.TotalBytes)
                 {
                     throw new HttpRequestException("The content response did not match the requested byte range.");
+                }
+                // Nothing says how long a whole file is, but an answer without any bytes is not one.
+                if (request.DownloadWholeFile && received == 0)
+                {
+                    throw new HttpRequestException("The content response was empty.");
                 }
             }
             catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
