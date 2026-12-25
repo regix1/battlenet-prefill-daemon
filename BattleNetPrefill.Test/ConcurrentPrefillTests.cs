@@ -400,7 +400,10 @@ public sealed class ConcurrentPrefillTests
                     content = new ByteArrayContent(Blte(manifest));
                 }
                 else if (last == Hash(4))
+                {
                     content = new ByteArrayContent(Blte(new byte[] { 73, 78, 1, 16, 0, 0, 0, 0, 0, 0 }));
+                    content.Headers.ContentRange = new System.Net.Http.Headers.ContentRangeHeaderValue(0, 46, 47);
+                }
                 else if (last == Hash(5) || last == Hash(6) || request.Headers.Range != null)
                 {
                     Interlocked.Increment(ref fixture._contentRequests);

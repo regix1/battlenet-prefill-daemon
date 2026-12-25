@@ -393,7 +393,7 @@ public sealed class BattleNetPrefillApi : IDisposable
             // Only run the (network-touching) size pass for products that still need downloading.
             if (product != null && !isUpToDate)
             {
-                downloadSize = await GetCachedDownloadSizeAsync(product, cancellationToken);
+                downloadSize = await GetCachedDownloadSizeAsync(product, currentVersion, cancellationToken);
             }
 
             bool sizeFailed = downloadSize == null && !isUpToDate;
@@ -417,9 +417,9 @@ public sealed class BattleNetPrefillApi : IDisposable
     }
 
     // Size-only handlers capture their own options and cannot disable another run. Null means the size could not be read.
-    private async Task<long?> GetCachedDownloadSizeAsync(TactProduct product, CancellationToken cancellationToken)
+    private async Task<long?> GetCachedDownloadSizeAsync(TactProduct product, string? currentVersion, CancellationToken cancellationToken)
     {
-        var cacheKey = BuildSizeCacheKey(product.ProductCode);
+        string cacheKey = BuildSizeCacheKey(product.ProductCode, currentVersion);
         if (_downloadSizeCache.TryGetValue(cacheKey, out var cachedSize))
         {
             return cachedSize;
@@ -472,13 +472,12 @@ public sealed class BattleNetPrefillApi : IDisposable
     }
 
     /// <summary>
-    /// Builds the size-cache key from the product code and its current prefill-marker version. When a prefill
-    /// updates the product, the marker version changes, so the next poll computes a fresh key and the stale
-    /// entry is naturally never read again.
+    /// Builds the size-cache key from the product code and its current version, so a new version is sized again.
+    /// When the current version was not read, the key names the prefill-marker version instead, or "none".
     /// </summary>
-    private string BuildSizeCacheKey(string productCode)
+    private string BuildSizeCacheKey(string productCode, string? currentVersion)
     {
-        var version = ReadPrefillMarker(productCode) ?? "none";
+        string version = string.IsNullOrEmpty(currentVersion) ? ReadPrefillMarker(productCode) ?? "none" : currentVersion;
         return $"{productCode}@{version}";
     }
 

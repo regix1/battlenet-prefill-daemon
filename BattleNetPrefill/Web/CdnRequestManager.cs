@@ -549,6 +549,7 @@ namespace BattleNetPrefill.Web
                 {
                     throw new HttpRequestException($"The response for {uri} was empty.");
                 }
+                ThrowIfRangeCut(request, responseMessage, byteArray.Length);
             }
             catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
             {
@@ -565,6 +566,19 @@ namespace BattleNetPrefill.Web
             await WriteCacheFileAsync(outputFilePath, byteArray, cancellationToken);
 
             return await Task.FromResult(byteArray);
+        }
+
+        // Several callers round a range up to 4096 bytes, so a file that ends earlier answers with fewer bytes and
+        // names its full length in Content-Range. An answer without that header must hold everything asked for.
+        private static void ThrowIfRangeCut(Request request, HttpResponseMessage response, long received)
+        {
+            long needed = response.Content.Headers.ContentRange?.Length is long fileBytes
+                ? Math.Min(request.TotalBytes, fileBytes - request.LowerByteRange)
+                : request.TotalBytes;
+            if (!request.DownloadWholeFile && received < needed)
+            {
+                throw new HttpRequestException("The content response did not match the requested byte range.");
+            }
         }
 
         //TODO comment the difference
@@ -615,10 +629,7 @@ namespace BattleNetPrefill.Web
                     // quiet without capping how long a large but healthy transfer is allowed to take.
                     requestCancellation.CancelAfter(ResponseBodyTimeout);
                 }
-                if (!request.DownloadWholeFile && received != request.TotalBytes)
-                {
-                    throw new HttpRequestException("The content response did not match the requested byte range.");
-                }
+                ThrowIfRangeCut(request, responseMessage, received);
                 // Nothing says how long a whole file is, but an answer without any bytes is not one.
                 if (request.DownloadWholeFile && received == 0)
                 {
@@ -674,6 +685,11 @@ namespace BattleNetPrefill.Web
                     $"Timed out reading the reply from the Battle.net patch service at {AppConfig.BattleNetPatchUri}. " +
                     "It accepted the request and then stopped sending data.",
                     exception);
+            }
+            if (content.Length == 0)
+            {
+                throw new HttpRequestException(
+                    $"The response for {AppConfig.BattleNetPatchUri}{tactProduct.ProductCode}/{endpoint.Name} was empty.");
             }
 
             if (_settings.NoLocalCache)
