@@ -228,6 +228,7 @@ public sealed class BattleNetPrefillApi : IDisposable
                 Timeout.InfiniteTimeSpan)
             : null;
 
+        bool markerErrorLogged = false;
         var deadlineIndex = requestedApps.Count;
         for (var index = 0; index < requestedApps.Count; index++)
         {
@@ -269,9 +270,32 @@ public sealed class BattleNetPrefillApi : IDisposable
                     continue;
                 }
 
-                var isUpToDate = string.IsNullOrWhiteSpace(cachedApp.Revision)
-                    ? handler.IsProductUpToDate(product, currentRevision)
-                    : StringComparer.Ordinal.Equals(cachedApp.Revision, currentRevision);
+                bool? isUpToDate;
+                if (string.IsNullOrWhiteSpace(cachedApp.Revision))
+                {
+                    try
+                    {
+                        isUpToDate = handler.IsProductUpToDate(product, currentRevision);
+                    }
+                    catch (Exception exception)
+                    {
+                        // One line for the whole answer: a folder that cannot be read refuses every mark in it.
+                        if (!markerErrorLogged)
+                        {
+                            _progress.OnLog(LogLevel.Warning, $"The mark of a finished game could not be read: {exception.Message}");
+                        }
+                        markerErrorLogged = true;
+                        if (cacheStatusVersion == 2)
+                        {
+                            apps.Add(UnknownStatus(cachedApp, CacheReason.InspectionFailed, product));
+                        }
+                        continue;
+                    }
+                }
+                else
+                {
+                    isUpToDate = StringComparer.Ordinal.Equals(cachedApp.Revision, currentRevision);
+                }
                 if (!isUpToDate.HasValue)
                 {
                     if (cacheStatusVersion == 2)
@@ -357,6 +381,7 @@ public sealed class BattleNetPrefillApi : IDisposable
 
         var apps = new List<AppStatus>();
         long totalDownloadSize = 0;
+        bool markerErrorLogged = false;
 
         foreach (var appId in selectedAppIds)
         {
@@ -386,14 +411,36 @@ public sealed class BattleNetPrefillApi : IDisposable
                         $"Failed to read the current version for {product.DisplayName}: {exception.Message}");
                 }
             }
-            var isUpToDate = CachedAppInput.IsUpToDateForStatus(
-                cachedApps, appId, currentVersion ?? string.Empty, HasPrefillMarker(appId));
+            string? marker = null;
+            bool markerUnread = false;
+            // With a list, the mark only names the size of a game whose current version was not read.
+            if (cachedApps == null || (product != null && string.IsNullOrEmpty(currentVersion)))
+            {
+                try
+                {
+                    marker = ReadPrefillMarker(product?.ProductCode ?? appId);
+                }
+                catch (Exception exception)
+                {
+                    // One line for the whole answer: a folder that cannot be read refuses every mark in it.
+                    if (!markerErrorLogged)
+                    {
+                        _progress.OnLog(LogLevel.Warning, $"The mark of a finished game could not be read: {exception.Message}");
+                    }
+                    markerErrorLogged = true;
+                    markerUnread = true;
+                }
+            }
+            bool isUpToDate = CachedAppInput.IsUpToDateForStatus(
+                cachedApps, appId, currentVersion ?? string.Empty, marker != null);
             long? downloadSize = null;
 
-            // Only run the (network-touching) size pass for products that still need downloading.
-            if (product != null && !isUpToDate)
+            // Only run the (network-touching) size pass for products that still need downloading. Without a list, a mark
+            // that cannot be read leaves open whether this one does.
+            if (product != null && !isUpToDate && (cachedApps != null || !markerUnread))
             {
-                downloadSize = await GetCachedDownloadSizeAsync(product, currentVersion, cancellationToken);
+                downloadSize = await GetCachedDownloadSizeAsync(product,
+                    string.IsNullOrEmpty(currentVersion) ? marker : currentVersion, cancellationToken);
             }
 
             bool sizeFailed = downloadSize == null && !isUpToDate;
@@ -417,9 +464,9 @@ public sealed class BattleNetPrefillApi : IDisposable
     }
 
     // Size-only handlers capture their own options and cannot disable another run. Null means the size could not be read.
-    private async Task<long?> GetCachedDownloadSizeAsync(TactProduct product, string? currentVersion, CancellationToken cancellationToken)
+    private async Task<long?> GetCachedDownloadSizeAsync(TactProduct product, string? version, CancellationToken cancellationToken)
     {
-        string cacheKey = BuildSizeCacheKey(product.ProductCode, currentVersion);
+        string cacheKey = BuildSizeCacheKey(product.ProductCode, version);
         if (_downloadSizeCache.TryGetValue(cacheKey, out var cachedSize))
         {
             return cachedSize;
@@ -473,13 +520,10 @@ public sealed class BattleNetPrefillApi : IDisposable
 
     /// <summary>
     /// Builds the size-cache key from the product code and its current version, so a new version is sized again.
-    /// When the current version was not read, the key names the prefill-marker version instead, or "none".
+    /// When the current version was not read, the caller hands in the prefill-marker version instead, or null for "none".
     /// </summary>
-    private string BuildSizeCacheKey(string productCode, string? currentVersion)
-    {
-        string version = string.IsNullOrEmpty(currentVersion) ? ReadPrefillMarker(productCode) ?? "none" : currentVersion;
-        return $"{productCode}@{version}";
-    }
+    private static string BuildSizeCacheKey(string productCode, string? version)
+        => $"{productCode}@{version ?? "none"}";
 
     internal Task<PrefillResult> PrefillAsync(PrefillRun run, CancellationToken cancellationToken)
     {
@@ -601,13 +645,17 @@ public sealed class BattleNetPrefillApi : IDisposable
     private string PrefillMarkerPath(string productCode)
         => Path.Combine(_settings.ConfigDirectory, $"prefilledVersion-{productCode}.txt");
 
-    private bool HasPrefillMarker(string productCode)
-        => File.Exists(PrefillMarkerPath(productCode));
-
     private string? ReadPrefillMarker(string productCode)
     {
-        var path = PrefillMarkerPath(productCode);
-        return File.Exists(path) ? File.ReadAllText(path) : null;
+        try
+        {
+            return File.ReadAllText(PrefillMarkerPath(productCode));
+        }
+        // Only a missing file means that the game was not prefilled.
+        catch (Exception missing) when (missing is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
     }
 
     private static (int FileCount, long TotalBytes)? GetCacheStats()

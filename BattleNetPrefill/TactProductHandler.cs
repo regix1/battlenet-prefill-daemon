@@ -195,13 +195,18 @@ namespace BattleNetPrefill
             }
             // Checking to see if a file has been previously prefilled
             string versionFilePath = $"{_settings.ConfigDirectory}/prefilledVersion-{product.ProductCode}.txt";
-            if (!File.Exists(versionFilePath))
+            string lastPrefilledVersion;
+            try
+            {
+                lastPrefilledVersion = File.ReadAllText(versionFilePath);
+            }
+            // Only a missing file means that the game was not prefilled.
+            catch (Exception missing) when (missing is FileNotFoundException or DirectoryNotFoundException)
             {
                 return null;
             }
 
             // Checking to see if the game version previously prefilled is up to date with the latest version on the CDN.
-            var lastPrefilledVersion = File.ReadAllText(versionFilePath);
             return latestVersion == lastPrefilledVersion;
         }
 

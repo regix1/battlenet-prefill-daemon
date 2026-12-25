@@ -4,6 +4,7 @@ using BattleNetPrefill.Api;
 using BattleNetPrefill.Structs;
 using BattleNetPrefill.Structs.Enums;
 using BattleNetPrefill.Web;
+using LancachePrefill.Common;
 
 namespace BattleNetPrefill.Test;
 
@@ -83,6 +84,96 @@ public sealed class CacheCommitTests
             CdnRequestManager.CommitAsync(b, Encoding.UTF8.GetBytes("second"), null, CancellationToken.None));
         Assert.Equal("first", await File.ReadAllTextAsync(a));
         Assert.Equal("second", await File.ReadAllTextAsync(b));
+    }
+
+    // A folder in the place of the mark refuses the read on every system.
+    [Fact]
+    public async Task AMarkThatCannotBeReadCostsOnlyItsGameAndIsLoggedOnce()
+    {
+        using var fixture = new ConcurrentPrefillTests.TactFixture();
+        var log = new CacheStatusTests.RecordingProgress();
+        using var api = new BattleNetPrefillApi(log, fixture.Settings);
+        await api.InitializeAsync();
+        string[] games = ["d3", "s1", "fenris"];
+        api.SetSelectedApps(games);
+        string Mark(string game) => Path.Combine(fixture.Directory, $"prefilledVersion-{game}.txt");
+        int LoggedLines() => log.Lines.Count(line => line.Contains("prefilledVersion-", StringComparison.Ordinal));
+        async Task<string> CheckAsync()
+        {
+            CacheStatusResult answer = await api.CheckCacheStatusAsync(
+                games.Select(game => new CachedAppInput { AppId = game }).ToList(),
+                expiresAtUtc: DateTimeOffset.UtcNow.AddMinutes(1), cacheStatusVersion: 2);
+            return string.Join("; ", answer.Apps.Select(app => $"{app.AppId} {app.Outcome} {app.Reason}"));
+        }
+        async Task<string> StatusAsync(List<CachedAppInput>? cachedApps)
+        {
+            SelectedAppsStatus answer = await api.GetSelectedAppsStatusAsync(cachedApps);
+            return string.Join("; ", answer.Apps.Select(app =>
+                $"{app.AppId} {(app.IsUpToDate ? "current" : app.UnavailableReasonCode ?? "sized")}"));
+        }
+        await File.WriteAllTextAsync(Mark("d3"), "fixture-version");
+        System.IO.Directory.CreateDirectory(Mark("s1"));
+
+        Assert.Equal("d3 Current ; s1 Unknown InspectionFailed; fenris Unknown NoCacheEvidence", await CheckAsync());
+        Assert.Equal(1, LoggedLines());
+        Assert.Equal("d3 current; s1 size-failed; fenris sized", await StatusAsync(null));
+        Assert.Equal(2, LoggedLines());
+        Assert.Equal("d3 sized; s1 sized; fenris sized", await StatusAsync([]));
+        Assert.Equal(2, LoggedLines());
+
+        File.Delete(Mark("d3"));
+        System.IO.Directory.CreateDirectory(Mark("d3"));
+        System.IO.Directory.CreateDirectory(Mark("fenris"));
+        log.Lines.Clear();
+
+        Assert.Equal("d3 Unknown InspectionFailed; s1 Unknown InspectionFailed; fenris Unknown InspectionFailed", await CheckAsync());
+        Assert.Equal(1, LoggedLines());
+        Assert.Equal("d3 size-failed; s1 size-failed; fenris size-failed", await StatusAsync(null));
+        Assert.Equal(2, LoggedLines());
+    }
+
+    // The versions answer cannot be read, so the mark would name the size; a refused one names it "none".
+    [Fact]
+    public async Task ASizeWithoutAVersionAndWithARefusedMarkIsStillCounted()
+    {
+        using var fixture = new ConcurrentPrefillTests.TactFixture();
+        var log = new CacheStatusTests.RecordingProgress();
+        int versions = 0;
+        using var api = new BattleNetPrefillApi(log, fixture.Settings with
+        {
+            CreateClient = () => new HttpClient(new FirstVersionsAnswerFails(new ConcurrentPrefillTests.TactFixture.TactHttp(fixture),
+                () => Interlocked.Increment(ref versions) == 1))
+        });
+        await api.InitializeAsync();
+        api.SetSelectedApps(["d3"]);
+        System.IO.Directory.CreateDirectory(Path.Combine(fixture.Directory, "prefilledVersion-d3.txt"));
+
+        SelectedAppsStatus status = await api.GetSelectedAppsStatusAsync([]);
+
+        Assert.True(Assert.Single(status.Apps).DownloadSize > 0, string.Join(Environment.NewLine, log.Lines));
+        Assert.Single(log.Lines, line => line.Contains("prefilledVersion-d3.txt", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AVersionFileThatCannotBeReadIsNotAGameThatWasNeverPrefilled()
+    {
+        using var fixture = new ConcurrentPrefillTests.TactFixture();
+        var handler = new TactProductHandler(new ApiConsoleAdapter(NullProgress.Instance), false, NullProgress.Instance, fixture.Settings);
+        string mark = Path.Combine(fixture.Directory, "prefilledVersion-d3.txt");
+
+        Assert.Null(handler.IsProductUpToDate(TactProduct.Diablo3, "fixture-version"));
+        System.IO.Directory.CreateDirectory(mark);
+
+        Exception refused = Assert.ThrowsAny<Exception>(() => handler.IsProductUpToDate(TactProduct.Diablo3, "fixture-version"));
+        Assert.Contains(mark, refused.Message, StringComparison.Ordinal);
+    }
+
+    private sealed class FirstVersionsAnswerFails(HttpMessageHandler inner, Func<bool> fails) : DelegatingHandler(inner)
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => request.RequestUri!.AbsolutePath.EndsWith("/versions", StringComparison.Ordinal) && fails()
+                ? throw new HttpRequestException("Versions unavailable.")
+                : base.SendAsync(request, cancellationToken);
     }
 
     internal sealed class Reply(Func<CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
