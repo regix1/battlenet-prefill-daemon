@@ -96,9 +96,9 @@ namespace BattleNetPrefill.Web
         /// Builds the absolute URL a request would be sent to (lancache IP + product path + hash).
         /// Diagnostics only - mirrors how <see cref="GetRequestAsBytesAsync"/> forms its URL.
         /// </summary>
-        public Uri BuildRequestUrl(RootFolder rootPath, MD5Hash hash, bool isIndex = false)
+        public Uri BuildRequestUrl(RootFolder rootPath, MD5Hash hash)
         {
-            var request = new Request(_productBasePath, rootPath, hash, isIndex: isIndex);
+            var request = new Request(_productBasePath, rootPath, hash);
             return new Uri($"http://{_lancacheAddress}/{request.Uri}");
         }
 
@@ -485,20 +485,13 @@ namespace BattleNetPrefill.Web
                 cancellationToken);
         }
 
-        //TODO not a fan of how many times forceRecache is passed down
         private async Task<byte[]> GetRequestAsBytes_SingleRequestAsync(
             Request request,
-            CancellationToken cancellationToken,
-            bool forceRecache = false)
+            CancellationToken cancellationToken)
         {
             allRequestsMade.Add(request);
 
             var uri = new Uri($"http://{_lancacheAddress}/{request.Uri}");
-            if (forceRecache)
-            {
-                uri = new Uri($"http://{_lancacheAddress}/{request.Uri}?nocache=1");
-            }
-
             var outputFilePath = _settings.CacheDirectory + uri.AbsolutePath;
             if (!request.DownloadWholeFile)
             {

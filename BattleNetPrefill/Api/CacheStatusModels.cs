@@ -1,7 +1,5 @@
 #nullable enable
 
-using System.Text.Json.Serialization;
-
 namespace BattleNetPrefill.Api;
 
 public sealed class CacheStatusResult

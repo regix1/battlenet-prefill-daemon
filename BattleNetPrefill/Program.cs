@@ -1,7 +1,5 @@
 #nullable enable annotations
 
-using BattleNetPrefill.Api;
-
 namespace BattleNetPrefill
 {
     public static class Program

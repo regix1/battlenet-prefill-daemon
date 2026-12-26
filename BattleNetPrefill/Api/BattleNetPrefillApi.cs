@@ -1,11 +1,5 @@
 #nullable enable
 
-using BattleNetPrefill.Handlers;
-using BattleNetPrefill.Web;
-using LancachePrefill.Common.SelectAppsTui;
-using Spectre.Console;
-using System.Diagnostics;
-
 namespace BattleNetPrefill.Api;
 
 /// <summary>

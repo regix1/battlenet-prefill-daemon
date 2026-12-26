@@ -3,7 +3,6 @@ using BattleNetPrefill.Api;
 using BattleNetPrefill.Structs;
 using BattleNetPrefill.Structs.Enums;
 using BattleNetPrefill.Web;
-using LancachePrefill.Common;
 
 namespace BattleNetPrefill.Test;
 
