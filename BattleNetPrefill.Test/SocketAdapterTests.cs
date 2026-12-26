@@ -23,6 +23,35 @@ public sealed class SocketAdapterTests
         await commands.StopAsync();
     }
 
+    [Theory]
+    [InlineData("manager-secret", true)]
+    [InlineData("manager-secreT", false)]
+    [InlineData("manager", false)]
+    [InlineData(null, false)]
+    public async Task OnlyTheRightSecretOpensTheContainer(string? secret, bool accepted)
+    {
+        const string variable = "PREFILL_SOCKET_SECRET";
+        string? originalSecret = Environment.GetEnvironmentVariable(variable);
+        Environment.SetEnvironmentVariable(variable, "manager-secret");
+        try
+        {
+            using var fixture = new ConcurrentPrefillTests.TactFixture();
+            await using var commands = new SocketCommandInterface(0, fixture.Protocol, fixture.Settings);
+            await commands.StartAsync();
+            await using FramedClient client = await FramedClient.ConnectAsync(commands.BoundTcpPort);
+            await client.SendAsync(new CommandRequest { Id = "auth", Type = "auth", Parameters = new() { ["secret"] = secret! } });
+            JsonElement response = await ConcurrentPrefillTests.ReadResponseAsync(client, "auth");
+            Assert.Equal(accepted, response.GetProperty("success").GetBoolean());
+            Assert.Equal(accepted ? null : "Authentication failed: invalid secret",
+                response.TryGetProperty("error", out JsonElement error) ? error.GetString() : null);
+            await commands.StopAsync();
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(variable, originalSecret);
+        }
+    }
+
     [Fact]
     public async Task UnknownOperationAnswersWithTheTypedNotFoundCode()
     {

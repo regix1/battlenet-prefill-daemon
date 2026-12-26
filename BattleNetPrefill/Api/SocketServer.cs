@@ -2,6 +2,7 @@
 
 using System.Net;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 
 namespace BattleNetPrefill.Api;
 
@@ -205,7 +206,10 @@ public sealed class SocketServer : IAsyncDisposable
                     {
                         if (request.Type == "auth" && request.Parameters?.TryGetValue("secret", out var providedSecret) == true)
                         {
-                            if (providedSecret == _sharedSecret)
+                            // Constant-time compare to prevent timing-based secret enumeration.
+                            byte[] expectedBytes = Encoding.UTF8.GetBytes(_sharedSecret);
+                            byte[] providedBytes = Encoding.UTF8.GetBytes(providedSecret ?? string.Empty);
+                            if (CryptographicOperations.FixedTimeEquals(expectedBytes, providedBytes))
                             {
                                 client.IsAuthenticated = true;
                                 _progress.OnLog(LogLevel.Info, $"Client {client.Id} authenticated successfully");
