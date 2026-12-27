@@ -17,7 +17,9 @@ public sealed class ShortLastBlockTests
     [Theory]
     [InlineData(2000, 2000L, true)]
     [InlineData(1000, 2000L, false)]
-    [InlineData(8192, null, true)]
+    [InlineData(4096, null, true)]
+    [InlineData(8192, null, false)]
+    [InlineData(8192, 8192L, false)]
     [InlineData(1000, null, false)]
     public async Task ABlockIsCompleteWhenEveryByteTheFileHasArrived(int sentBytes, long? fileBytes, bool complete)
     {
@@ -73,6 +75,52 @@ public sealed class ShortLastBlockTests
 
         await Assert.ThrowsAsync<HttpRequestException>(() => manager.GetRequestAsBytesAsync(
             RootFolder.data, new MD5Hash(1, 2), startBytes: 0, endBytes: 4095));
+
+        Assert.Equal(3, requests);
+        Assert.Empty(Directory.GetFiles(fixture.Directory, "*", SearchOption.AllDirectories));
+    }
+
+    [Fact]
+    public async Task AnOversizedRangeAnswerIsAskedForAgainAndNotSaved()
+    {
+        using var fixture = new ConcurrentPrefillTests.TactFixture();
+        int requests = 0;
+        PrefillSettings settings = fixture.Settings with
+        {
+            CreateClient = () => new HttpClient(new CacheCommitTests.Reply(_ =>
+            {
+                Interlocked.Increment(ref requests);
+                return Task.FromResult(Block(8192, null));
+            }))
+        };
+        using var manager = new CdnRequestManager(new ApiConsoleAdapter(NullProgress.Instance), settings, NullProgress.Instance);
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => manager.GetRequestAsBytesAsync(
+            RootFolder.data, new MD5Hash(1, 2), startBytes: 0, endBytes: 4095));
+
+        Assert.Equal(3, requests);
+        Assert.Empty(Directory.GetFiles(fixture.Directory, "*", SearchOption.AllDirectories));
+    }
+
+    [Theory]
+    [InlineData(2000L)]
+    [InlineData(4096L)]
+    public async Task ARangeAnswerWhoseContentRangeTotalDoesNotReachTheStartIsRefusedAndNotSaved(long fileBytes)
+    {
+        using var fixture = new ConcurrentPrefillTests.TactFixture();
+        int requests = 0;
+        PrefillSettings settings = fixture.Settings with
+        {
+            CreateClient = () => new HttpClient(new CacheCommitTests.Reply(_ =>
+            {
+                Interlocked.Increment(ref requests);
+                return Task.FromResult(Block(100, fileBytes));
+            }))
+        };
+        using var manager = new CdnRequestManager(new ApiConsoleAdapter(NullProgress.Instance), settings, NullProgress.Instance);
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => manager.GetRequestAsBytesAsync(
+            RootFolder.data, new MD5Hash(1, 2), startBytes: 4096, endBytes: 8191));
 
         Assert.Equal(3, requests);
         Assert.Empty(Directory.GetFiles(fixture.Directory, "*", SearchOption.AllDirectories));

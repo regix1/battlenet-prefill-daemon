@@ -559,12 +559,13 @@ namespace BattleNetPrefill.Web
 
         // Several callers round a range up to 4096 bytes, so a file that ends earlier answers with fewer bytes and
         // names its full length in Content-Range. An answer without that header must hold everything asked for.
+        // An answer longer than the requested range, or a Content-Range total not past the start, is refused.
         private static void ThrowIfRangeCut(Request request, HttpResponseMessage response, long received)
         {
             long needed = response.Content.Headers.ContentRange?.Length is long fileBytes
                 ? Math.Min(request.TotalBytes, fileBytes - request.LowerByteRange)
                 : request.TotalBytes;
-            if (!request.DownloadWholeFile && received < needed)
+            if (!request.DownloadWholeFile && (needed <= 0 || received < needed || received > request.TotalBytes))
             {
                 throw new HttpRequestException("The content response did not match the requested byte range.");
             }
