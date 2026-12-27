@@ -244,12 +244,15 @@ namespace BattleNetPrefill
             string json;
             lock (SelectedAppsLock)
             {
-                if (!File.Exists(AppConfig.UserSelectedAppsPath))
+                try
+                {
+                    json = File.ReadAllText(AppConfig.UserSelectedAppsPath);
+                }
+                // Only a missing file or folder means that no products were saved.
+                catch (Exception missing) when (missing is FileNotFoundException or DirectoryNotFoundException)
                 {
                     return new List<TactProduct>();
                 }
-
-                json = File.ReadAllText(AppConfig.UserSelectedAppsPath);
             }
 
             return (JsonSerializer.Deserialize(json, SerializationContext.Default.ListString)

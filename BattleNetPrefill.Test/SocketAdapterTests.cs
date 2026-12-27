@@ -206,6 +206,61 @@ public sealed class SocketAdapterTests
         Assert.Contains(debugLines, line => line.Contains("visible", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task StopAndDispose_ReturnWithinLimitWhenPrefillAndCommandIgnoreCancellation()
+    {
+        using var fixture = new ConcurrentPrefillTests.TactFixture();
+        fixture.Body("d3").Release.TrySetResult();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var shutdownCanceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        PrefillSettings settings = fixture.Settings with
+        {
+            BeforeCommit = async cancellationToken =>
+            {
+                using CancellationTokenRegistration registration =
+                    cancellationToken.Register(() => shutdownCanceled.TrySetResult());
+                entered.TrySetResult();
+                await release.Task;
+            }
+        };
+        var commands = new SocketCommandInterface(0, fixture.Protocol, settings);
+        await commands.StartAsync();
+        Task? stopAndDispose = null;
+        try
+        {
+            await using FramedClient client = await FramedClient.ConnectAsync(commands.BoundTcpPort);
+            await client.SendAsync(fixture.Start(Guid.NewGuid().ToString("D"), "d3"));
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+            // Once a prefill ignores cancellation, shutdown waits in CancelAllAndWaitAsync(CancellationToken.None).
+            await client.SendAsync(new CommandRequest { Id = "shutdown-hold", Type = "shutdown" });
+            await shutdownCanceled.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            System.Diagnostics.Stopwatch elapsed = System.Diagnostics.Stopwatch.StartNew();
+            stopAndDispose = Task.Run(async () =>
+            {
+                await commands.StopAsync();
+                await commands.DisposeAsync();
+            });
+            await stopAndDispose.WaitAsync(TimeSpan.FromSeconds(15));
+            elapsed.Stop();
+
+            Assert.True(
+                elapsed.Elapsed < TimeSpan.FromSeconds(7),
+                $"Stop and dispose took {elapsed.Elapsed.TotalSeconds:F2}s, exceeding the 7s limit.");
+        }
+        finally
+        {
+            release.TrySetResult();
+            if (stopAndDispose != null && !stopAndDispose.IsCompleted)
+            {
+                await stopAndDispose.WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            await commands.DisposeAsync();
+        }
+    }
+
     internal sealed class FramedClient : IAsyncDisposable
     {
         private readonly TcpClient _client;

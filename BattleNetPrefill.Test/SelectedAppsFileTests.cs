@@ -1,3 +1,5 @@
+using System.Text.Json;
+using BattleNetPrefill.Api;
 using LancachePrefill.Common.SelectAppsTui;
 using Spectre.Console;
 
@@ -71,5 +73,39 @@ public sealed class SelectedAppsFileTests
                 await File.WriteAllTextAsync(path, previous);
             }
         }
+    }
+
+    [Fact]
+    public async Task UnreadableConfigFolder_ReportsErrorOverSocket()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        await using StopSignalTests.DaemonProcess daemon = await StopSignalTests.DaemonProcess.StartAsync();
+        Directory.Delete(daemon.ConfigDirectory, recursive: true);
+        Directory.CreateSymbolicLink(daemon.ConfigDirectory, daemon.ConfigDirectory);
+
+        await using SocketAdapterTests.FramedClient client = await SocketAdapterTests.FramedClient.ConnectAsync(daemon.TcpPort);
+        await client.SendAsync(new CommandRequest { Id = "selected-unreadable", Type = "get-selected-apps" });
+        JsonElement response = await ConcurrentPrefillTests.ReadResponseAsync(client, "selected-unreadable");
+
+        Assert.False(response.GetProperty("success").GetBoolean());
+        Assert.False(string.IsNullOrWhiteSpace(response.GetProperty("error").GetString()));
+    }
+
+    [Fact]
+    public async Task MissingConfigFolder_ReturnsEmptyListOverSocket()
+    {
+        await using StopSignalTests.DaemonProcess daemon = await StopSignalTests.DaemonProcess.StartAsync();
+        Directory.Delete(daemon.ConfigDirectory, recursive: true);
+
+        await using SocketAdapterTests.FramedClient client = await SocketAdapterTests.FramedClient.ConnectAsync(daemon.TcpPort);
+        await client.SendAsync(new CommandRequest { Id = "selected-missing", Type = "get-selected-apps" });
+        JsonElement response = await ConcurrentPrefillTests.ReadResponseAsync(client, "selected-missing");
+
+        Assert.True(response.GetProperty("success").GetBoolean());
+        Assert.Empty(response.GetProperty("data").EnumerateArray());
     }
 }

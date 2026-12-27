@@ -13,6 +13,8 @@ namespace BattleNetPrefill.Api;
 /// </summary>
 public sealed class SocketCommandInterface : IAsyncDisposable
 {
+    // Above the 5 seconds a sent renewal may take and below the 7 seconds the manager waits when stopping.
+    private static readonly TimeSpan StopTimeout = TimeSpan.FromSeconds(6);
     private static readonly IReadOnlyList<string> StatusFeatures =
         PrefillProtocol.Features.Append("cacheStatusV2").Append("addressProbe").ToArray();
 
@@ -78,9 +80,21 @@ public sealed class SocketCommandInterface : IAsyncDisposable
 
     public async Task StopAsync()
     {
-        await _cts.CancelAsync();
-        await _prefillOperation.CancelAllAndWaitAsync();
-        await _socketServer.StopAsync();
+        Task cancel = _cts.CancelAsync();
+        try
+        {
+            await Task.WhenAll(
+                cancel,
+                _prefillOperation.CancelAllAndWaitAsync(),
+                _socketServer.StopAsync()).WaitAsync(StopTimeout);
+        }
+        catch (TimeoutException)
+        {
+            _progress.OnLog(LogLevel.Warning, "Socket command interface did not stop before its deadline");
+            // The process ends now and the held work still uses these objects.
+            _disposed = true;
+            return;
+        }
         _progress.OnLog(LogLevel.Info, "Socket command interface stopped");
     }
 
