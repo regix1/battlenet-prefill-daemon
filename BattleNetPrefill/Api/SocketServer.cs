@@ -456,7 +456,7 @@ public sealed class SocketServer : IAsyncDisposable
             SendLock.Dispose();
             Stream.Dispose();
             try { Socket.Shutdown(SocketShutdown.Both); }
-            catch (SocketException) { /* Socket already disconnected */ }
+            catch (Exception ex) when (ex is SocketException or ObjectDisposedException) { /* Socket already disconnected or closed */ }
             Socket.Dispose();
         }
     }
