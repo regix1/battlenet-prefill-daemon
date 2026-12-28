@@ -6,6 +6,9 @@ namespace BattleNetPrefill
 {
     public static class Program
     {
+        // Held for the process lifetime so SIGTERM stays handled while the runtime exits.
+        private static PosixSignalRegistration? _stopSignal;
+
         public static async Task<int> Main()
         {
             try
@@ -47,7 +50,7 @@ namespace BattleNetPrefill
                 };
 
                 // Docker stops a container with this signal. Without a handler the process ends at once.
-                using PosixSignalRegistration stopSignal = PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
+                Interlocked.Exchange(ref _stopSignal, PosixSignalRegistration.Create(PosixSignal.SIGTERM, context =>
                 {
                     context.Cancel = true;
                     try
@@ -61,7 +64,7 @@ namespace BattleNetPrefill
 #pragma warning restore AsyncFixer02
                     }
                     catch (ObjectDisposedException) { /* already shutting down */ }
-                });
+                }))?.Dispose();
 
                 using var maxLifetimeTimer = StartMaxLifetimeTimer(cts);
 
