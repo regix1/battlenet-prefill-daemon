@@ -130,7 +130,15 @@ public sealed class BattleNetPrefillApi : IDisposable
         }).ToList();
 
         var handler = new TactProductHandler(_console);
-        handler.SetAppsAsSelected(tuiApps);
+        try
+        {
+            handler.SetAppsAsSelected(tuiApps);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The choice is already in memory, so a Config folder that cannot be written must not refuse it.
+            _progress.OnLog(LogLevel.Warning, $"Failed to save the selected apps, so they are kept in memory only: {ex.Message}");
+        }
         _progress.OnLog(LogLevel.Info, $"Set {tuiApps.Count} apps for prefill");
     }
 

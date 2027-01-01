@@ -76,6 +76,41 @@ public sealed class SelectedAppsFileTests
     }
 
     [Fact]
+    public async Task FailedSave_TheEstimateFollowsTheNewChoiceAsync()
+    {
+        string path = AppConfig.UserSelectedAppsPath;
+        string? previous = File.Exists(path) ? await File.ReadAllTextAsync(path) : null;
+        File.Delete(path);
+        // A folder in the file's place fails the rename without touching file permissions.
+        Directory.CreateDirectory(path);
+        try
+        {
+            using var fixture = new ConcurrentPrefillTests.TactFixture();
+            var log = new CacheStatusTests.RecordingProgress();
+            using var api = new BattleNetPrefillApi(log, fixture.Settings);
+            await api.InitializeAsync();
+
+            Assert.Null(Record.Exception(() => api.SetSelectedApps(["d3"])));
+            SelectedAppsStatus one = await api.GetSelectedAppsStatusAsync([]);
+            Assert.Null(Record.Exception(() => api.SetSelectedApps([])));
+            SelectedAppsStatus none = await api.GetSelectedAppsStatusAsync([]);
+
+            Assert.Equal("d3", Assert.Single(one.Apps).AppId);
+            Assert.Equal("No apps selected", none.Message);
+            Assert.Equal(2, log.Lines.Count(line =>
+                line.StartsWith("Failed to save the selected apps, so they are kept in memory only: ", StringComparison.Ordinal)));
+        }
+        finally
+        {
+            Directory.Delete(path);
+            if (previous != null)
+            {
+                await File.WriteAllTextAsync(path, previous);
+            }
+        }
+    }
+
+    [Fact]
     public async Task UnreadableConfigFolder_ReportsErrorOverSocket()
     {
         if (OperatingSystem.IsWindows())
